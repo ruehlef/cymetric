@@ -19,7 +19,7 @@ mcy_logger = logging.getLogger('mathematica')
 
 # Import shared components
 from ..pointgen.pointgen_mathematica import PointGeneratorMathematica, ToricPointGeneratorMathematica
-from ..pointgen.pointgen_mc import CICYPointGeneratorMC, ToricCICYPointGeneratorMC
+from ..pointgen.pointgen_mc import CICYPointGeneratorMC, ToricPointGeneratorMC
 from ..pointgen.nphelper import prepare_dataset, prepare_basis_pickle
 
 # Use the unified framework system
@@ -326,13 +326,14 @@ def generate_points_toric(my_args):
     args_str = re.sub(' +', ' ', str(args_str))
     mcy_logger.debug(args_str)
 
-    with open(os.path.join(args['Dir'], 'toric_data.pickle'), 'rb') as f:
+    toric_file_path = args.get('toric_file_path', os.path.join(args['Dir'], 'toric_data.pickle'))
+    with open(toric_file_path, 'rb') as f:
         toric_data = pickle.load(f)
     for key in toric_data:
         mcy_logger.debug(key)
         mcy_logger.debug(toric_data[key])
 
-    point_gen = ToricPointGeneratorMathematica(toric_data, precision=args['Precision'], verbose=args['Verbose'], point_file_path=args['point_file_path'])
+    point_gen = ToricPointGeneratorMathematica(toric_data, args['KahlerModuli'], precision=args['Precision'], verbose=args['Verbose'], point_file_path=args['point_file_path'], selected_t=args['selected_t'])
 
     # save point generator to pickle
     mcy_logger.info("Saving point generator to {:}".format(os.path.join(os.path.abspath(args['Dir']), "point_gen.pickle")))
@@ -372,7 +373,8 @@ def generate_points_mc(my_args):
 
     point_gen = CICYPointGeneratorMC(args['monomials'], args['coeffs'], args['KahlerModuli'], args['ambient_dims'])
 
-    # save point generator to pickle
+    # save point generator to pickle (the MC path writes nothing before this, so Dir may not exist yet)
+    os.makedirs(args['Dir'], exist_ok=True)
     mcy_logger.info("Saving point generator to {:}".format(os.path.join(os.path.abspath(args['Dir']), "point_gen.pickle")))
     with open(os.path.join(os.path.abspath(args['Dir']), "point_gen.pickle"), 'wb') as hnd:
         pickle.dump(point_gen, hnd)
@@ -393,15 +395,17 @@ def generate_points_mc_toric(my_args):
     args_str = re.sub(' +', ' ', str(args_str))
     mcy_logger.debug(args_str)
 
-    with open(os.path.join(args['Dir'], 'toric_data.pickle'), 'rb') as f:
+    toric_file_path = args.get('toric_file_path', os.path.join(args['Dir'], 'toric_data.pickle'))
+    with open(toric_file_path, 'rb') as f:
         toric_data = pickle.load(f)
     for key in toric_data:
         mcy_logger.debug(key)
         mcy_logger.debug(toric_data[key])
 
-    point_gen = ToricCICYPointGeneratorMC(toric_data, args['KahlerModuli'])
+    point_gen = ToricPointGeneratorMC(toric_data, args['KahlerModuli'])
 
-    # save point generator to pickle
+    # save point generator to pickle (the MC path writes nothing before this, so Dir may not exist yet)
+    os.makedirs(args['Dir'], exist_ok=True)
     mcy_logger.info("Saving point generator to {:}".format(os.path.join(os.path.abspath(args['Dir']), "point_gen.pickle")))
     with open(os.path.join(os.path.abspath(args['Dir']), "point_gen.pickle"), 'wb') as hnd:
         pickle.dump(point_gen, hnd)

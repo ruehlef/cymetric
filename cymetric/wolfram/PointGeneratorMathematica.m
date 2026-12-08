@@ -174,14 +174,13 @@ i++;
 Return[{GeneratePointsForAssignmentM[numPts,numParamsInPn,varsUnflat,dimPs,eqns,precision,verbose,frontEnd][[1]],numParamsInPn}];
 )];
 
-GetPointsOnCYToric[dimCY_,CYEqn_,vars_,sections_,patchMasks_,sectionCoords_,sectionMonoms_,GLSMcharges_,precision_]:=Module[{a,i,j,k,l,eq,dimPs,numEqnsInPn,coeffs,newEqn,sectionSol,sectionCoordsFlat,expMatrix,expMatrixPinv,sVals,logS,logX,xVals,toricVarSols,pts,patchConstraints,patchCoordsList,patchMats,patchMatInverses,patchCoords,logLambda,lambdas,scalings,tmpPts,timeoutResult,validIdx},(
+GetPointsOnCYToric[dimCY_,CYpoly_,vars_,sections_,patchMasks_,sectionMonoms_,GLSMcharges_,precision_]:=Module[{a,i,j,k,l,dimPs,numEqnsInPn,coeffs,polys,polyTerms,relResidual,needsRobustSolve,chart,gauge,freeVars,sols,pts,patchCoordsList,patchMats,patchMatInverses,patchCoords,logLambda,scalings,tmpPts,timeoutResult,maxResidual=10^-8},(
+(*Intersect the CY with dimCY random hyperplane sections of the Kahler cone line bundles. The equations are
+  solved directly for the toric coordinates in an affine chart, so neither the relations among the sections
+  (whose lattice basis has spurious components with vanishing sections) nor an inversion sections->toric
+  coordinates (Log is multivalued) is needed.*)
 dimPs=Table[Length[sections[[i]]],{i,Length[sections]}];
 numEqnsInPn=Table[1,{i,Length[dimPs]}];
-
-(*Precompute exponent matrix and its pseudoinverse for log-linear inversion sections->toric vars*)
-sectionCoordsFlat=Flatten[sectionCoords];
-expMatrix=Flatten[sections,1];
-expMatrixPinv=PseudoInverse[expMatrix];
 
 (*Precompute the per-patch charge matrices and their inverses for log-linear GLSM rescaling*)
 patchCoordsList=Table[Flatten[Position[patchMasks[[i]],1]],{i,Length[patchMasks]}];
@@ -191,37 +190,40 @@ patchMatInverses=Table[
   {i,Length[patchMasks]}
 ];
 
-(*Build the equation system: CY + non-CI relations + random patch choices + random sections*)
-patchConstraints=Table[RandomChoice[sectionCoords[[a]]]==1.,{a,Length[sectionCoords]}];
-eq=Join[CYEqn,patchConstraints];
+(*Affine chart of a random maximal cone: setting the coordinates of the rays outside the cone to 1 fixes the
+  GLSM scalings, and the remaining dimCY+1 coordinates are affine coordinates on the chart. Generic
+  intersection points lie in the open torus, hence in every chart, so the choice does not bias the sample.*)
+chart=RandomInteger[{1,Length[patchMasks]}];
+gauge=Thread[Pick[vars,patchMasks[[chart]],1]->1];
+freeVars=Pick[vars,patchMasks[[chart]],0];
 
+(*Equations: the CY and random linear combinations of the sections, distributed over the line bundles*)
+polys={CYpoly};
 For[i=1,i<=dimCY,i++,
 For[j=1,j<=Length[sections],j++,
 If[numEqnsInPn[[j]]>=dimPs[[j]],Continue[];];
 coeffs=RandomVariate[NormalDistribution[],{Length[sectionMonoms[[j]]],2}];
-newEqn=Sum[(coeffs[[k,1]]+I coeffs[[k,2]]) sectionCoords[[j,k]],{k,Length[coeffs]}];
-AppendTo[eq,newEqn==0];
+AppendTo[polys,(coeffs[[All,1]]+I coeffs[[All,2]]) . sectionMonoms[[j]]];
 numEqnsInPn[[j]]+=1;
 Break[];
 ];
 ];
+polys=Expand[polys/.gauge];
+polyTerms=If[Head[#]===Plus,List@@#,{#}]&/@polys;
 
-(*Solve for the section values, then invert to toric vars via log-linear algebra*)
+(*Largest relative residual |p|/sum|terms of p| over all equations at a solution*)
+relResidual[sol_]:=Module[{t=polyTerms/.sol},Max[Abs[Total/@t]/(Total/@Abs[t])]];
+(*Machine-precision NSolve occasionally returns a root twice and misses another one, which biases the sample*)
+needsRobustSolve[s_]:=Length[s]==0||Length[DeleteDuplicates[Table[freeVars/.s[[i]],{i,Length[s]}],Norm[#1-#2]<=10^-6 Max[1,Norm[#1]]&]]<Length[s]||AnyTrue[s,relResidual[#]>maxResidual&];
+
 timeoutResult=TimeConstrained[
-  sectionSol=DeleteCases[Quiet[NSolve[eq]],{}];
-  toricVarSols=Table[
-    Module[{sv,lS,lX},
-      sv=sectionCoordsFlat/.sectionSol[[i]];
-      If[AnyTrue[sv,(#==0)||(Head[#]===Complex&&Abs[#]==0)&],
-        Nothing,
-        lS=Log[sv];
-        lX=expMatrixPinv . lS;
-        Chop[Exp[lX]]
-      ]
-    ],
-    {i,Length[sectionSol]}
+  sols=DeleteCases[Quiet[NSolve[Thread[polys==0],freeVars]],{}];
+  If[needsRobustSolve[sols],
+    sols=DeleteCases[Quiet[NSolve[Thread[polys==0],freeVars,Method->"EndomorphismMatrix"]],{}];
   ];
-  pts=DeleteCases[toricVarSols,Nothing];
+  (*Drop whatever is still bad after the robust solve*)
+  sols=Select[sols,relResidual[#]<=maxResidual&];
+  pts=DeleteDuplicates[Table[(vars/.gauge)/.sols[[i]],{i,Length[sols]}],Norm[#1-#2]<=10^-6 Max[1,Norm[#1]]&];
   "success"
 ,30,$Failed];
 
@@ -247,33 +249,11 @@ Break[];
 Return[{pts,numEqnsInPn-Table[1,{i,Length[numEqnsInPn]}]}];
 )];
 
-GenerateToricPointsM[numPts_,dimCY_,coefficients_,exponents_,sections_,sectionRelationCoeffs_,sectionRelationExps_,patchMasks_,GLSMcharges_,precision_:10,verbose_:0,frontEnd_:False]:=Module[{vars,CYeqn,i,j,k,sectionCoords,sectionCoordsFlat,expSectionsFlat,nonCIRelations,linEqCoeffs,lineqs,toricToSections,sectionMonoms,numPoints,pointsOnCY,numPtsPerSample,numEqnsInPn},(
-vars=Table[Subscript[x,i],{i,Length[sections]+dimCY+1}];
-
-Clear[s];
-sectionCoords=Table[s[a-1,i-1],{a,Length[sections]},{i,Length[sections[[a]]]}];
-sectionCoordsFlat=Flatten[sectionCoords];
-
-nonCIRelations={};
-For[i=1,i<=Length[sectionRelationCoeffs],i++,
-AppendTo[nonCIRelations,0==Sum[sectionRelationCoeffs[[i,a]] Product[sectionCoordsFlat[[r]]^sectionRelationExps[[i,a,r]],{r,Length[sectionCoordsFlat]}],{a,Length[sectionRelationCoeffs[[i]]]}]];
-];
-
-expSectionsFlat=Flatten[sections,1];
-linEqCoeffs=Table[Subscript[a,r],{r,Length[expSectionsFlat]}];
-CYeqn=0;
-For[i=1,i<=Length[exponents],i++,
-lineqs=Table[linEqCoeffs[[r]]>=0,{r,Length[linEqCoeffs]}];
-AppendTo[lineqs,exponents[[i]]==Sum[linEqCoeffs[[i]] expSectionsFlat[[i]],{i,Length[linEqCoeffs]}]];
-toricToSections=FindInstance[lineqs,linEqCoeffs,Integers,1];
-If[Length[toricToSections]==0,
- If[frontEnd,Print["Something is wrong. Cannot express anticanonical section through KC sections."];,ClientLibrary`error["Something is wrong. Cannot express anticanonical section through KC sections."]];
- Return[{},{0,0}]
- ];
-CYeqn+=coefficients[[i]] Product[sectionCoordsFlat[[r]]^toricToSections[[1,r,2]],{r,Length[sectionCoordsFlat]}]
-];
-CYeqn=Join[{CYeqn==0},nonCIRelations];
-
+GenerateToricPointsM[numPts_,dimCY_,coefficients_,exponents_,sections_,sectionRelationCoeffs_,sectionRelationExps_,patchMasks_,GLSMcharges_,precision_:10,verbose_:0,frontEnd_:False]:=Module[{vars,CYpoly,i,j,sectionMonoms,numPoints,pointsOnCY,numPtsPerSample,numEqnsInPn},(
+(*sectionRelationCoeffs and sectionRelationExps are no longer used (GetPointsOnCYToric works in the toric
+  coordinates directly); they are kept so that existing callers do not break.*)
+vars=Table[Subscript[x,i],{i,Length[First[exponents]]}];
+CYpoly=coefficients . Table[Times@@(vars^exponents[[i]]),{i,Length[exponents]}];
 sectionMonoms=Table[Table[Times@@(vars^sections[[i,j]]),{j,Length[sections[[i]]]}],{i,Length[sections]}];
 
 (*Distribute the helper once so parallel calls do not re-serialize the context*)
@@ -283,9 +263,9 @@ ParallelEvaluate[
       ParallelMap::subpar, ParallelCombine::subpar, ParallelSum::subpar]
 ];
 
-{pointsOnCY,numEqnsInPn}=GetPointsOnCYToric[dimCY,CYeqn,vars,sections,patchMasks,sectionCoords,sectionMonoms,GLSMcharges,precision];
+{pointsOnCY,numEqnsInPn}=GetPointsOnCYToric[dimCY,CYpoly,vars,sections,patchMasks,sectionMonoms,GLSMcharges,precision];
 
-pointsOnCY=ParallelTable[GetPointsOnCYToric[dimCY,CYeqn,vars,sections,patchMasks,sectionCoords,sectionMonoms,GLSMcharges,precision][[1]],{p,10},DistributedContexts->Automatic];
+pointsOnCY=ParallelTable[GetPointsOnCYToric[dimCY,CYpoly,vars,sections,patchMasks,sectionMonoms,GLSMcharges,precision][[1]],{p,10},DistributedContexts->Automatic];
 If[Length[DeleteCases[Table[Length[pointsOnCY[[i]]],{i,Length[pointsOnCY]}],0]]==0,
   PrintMsg["All trial runs returned 0 points; aborting.", frontEnd, verbose];
   Return[{{}, numEqnsInPn}]
@@ -300,18 +280,18 @@ If[frontEnd,
     pointsOnCY={};
     Monitor[
     For[j=1,j<=20,j++,
-    pointsOnCY=Join[pointsOnCY,ParallelTable[GetPointsOnCYToric[dimCY,CYeqn,vars,sections,patchMasks,sectionCoords,sectionMonoms,GLSMcharges,precision][[1]],{p,Ceiling[numPoints/20]},DistributedContexts->Automatic]];
+    pointsOnCY=Join[pointsOnCY,ParallelTable[GetPointsOnCYToric[dimCY,CYpoly,vars,sections,patchMasks,sectionMonoms,GLSMcharges,precision][[1]],{p,Ceiling[numPoints/20]},DistributedContexts->Automatic]];
     ];
     ,Row[{ProgressIndicator[5(j-1),{1,100}],ToString[5(j-1)]<>"/100"},"   "]
    ];
     ,
     If[numPoints<=20*numPtsPerSample,
-    pointsOnCY=ParallelTable[GetPointsOnCYToric[dimCY,CYeqn,vars,sections,patchMasks,sectionCoords,sectionMonoms,GLSMcharges,precision][[1]],{p,numPoints},DistributedContexts->Automatic];
+    pointsOnCY=ParallelTable[GetPointsOnCYToric[dimCY,CYpoly,vars,sections,patchMasks,sectionMonoms,GLSMcharges,precision][[1]],{p,numPoints},DistributedContexts->Automatic];
     ,
     pointsOnCY={};
     For[j=1,j<=20,j++,
     PrintMsg["Generated "<>ToString[5(j-1)]<>"% of points",frontEnd,verbose];
-    pointsOnCY=Join[pointsOnCY,ParallelTable[GetPointsOnCYToric[dimCY,CYeqn,vars,sections,patchMasks,sectionCoords,sectionMonoms,GLSMcharges,precision][[1]],{p,Ceiling[numPoints/20]},DistributedContexts->Automatic]];
+    pointsOnCY=Join[pointsOnCY,ParallelTable[GetPointsOnCYToric[dimCY,CYpoly,vars,sections,patchMasks,sectionMonoms,GLSMcharges,precision][[1]],{p,Ceiling[numPoints/20]},DistributedContexts->Automatic]];
     ];
     ];
 ];

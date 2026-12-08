@@ -612,7 +612,8 @@ SetupPythonVENV[exec_String, OptionsPattern[]] :=
         Print["Error: Couldn't find pip at ", FileNameJoin[{path, "bin"}]];
         Return[python];
       ];
-      packages = {"h5py", "joblib", "numpy", "pyyaml", "pyzmq", "scipy", "sympy", "wolframclient"};
+      (*pyarrow: Mathematica 15+ needs it to return results from Python sessions in which pandas is loaded*)
+      packages = {"h5py", "joblib", "numpy", "pyarrow", "pyyaml", "pyzmq", "scipy", "sympy", "wolframclient"};
       Print["Upgrading pip, wheel, setuptools..."];
       installPackages = RunProcess[{pip, "install", "--upgrade", "pip"}];
       installPackages = RunProcess[{pip, "install", "--upgrade", "wheel"}];
@@ -822,7 +823,7 @@ GeneratePoints[poly_, dimPs_, variables_List:{}, OptionsPattern[]] :=
 
 Options[GeneratePointsToric] = {"KahlerModuli" -> {}, "Points" -> 200000}; 
 GeneratePointsToric[PathToToricInfo_, OptionsPattern[]] := 
-  Module[{python, points, numPts, pointsFile, functionArgs, verbose, session, outDir, res, startPos, monomials, coeffs, kahlerModuli, precision, loggerLevel, args, vars, randomPoint, i, prev, curr, isSymmetric, pointsBatched, volJNorm, dimCY, coefficients, dimPs, patchMasks, GLSMcharges, sections},
+  Module[{python, points, numPts, pointsFile, functionArgs, verbose, session, outDir, res, startPos, monomials, coeffs, kahlerModuli, precision, loggerLevel, args, vars, randomPoint, i, prev, curr, isSymmetric, pointsBatched, volJNorm, dimCY, coefficients, patchMasks, GLSMcharges, sections, nonCICoeffs, nonCIExps, numEqnsInPn},
     (
       python = GlobalOptions["Python"];
       numPts = OptionValue["Points"];
@@ -852,15 +853,21 @@ GeneratePointsToric[PathToToricInfo_, OptionsPattern[]] :=
       patchMasks = res[["patch_masks"]];
       GLSMcharges = res[["glsm_charges"]];
       sections = res[["exps_sections"]];
+      nonCICoeffs = res[["non_ci_coeffs"]];
+      nonCIExps = res[["non_ci_exps"]];
       volJNorm = res["vol_j_norm"];
-      dimPs = {Length[monomials[[1]]]};
+      (*One Kahler modulus per Kahler cone generator*)
       If[kahlerModuli == {},
-        kahlerModuli = Table[1, {i, Length[dimPs]}]
+        kahlerModuli = Table[1, {i, Length[sections]}]
       ];
       
       pointsFile = FileNameJoin[{outDir, "points.pickle"}];
       Print["Generating ", numPts, " points..."];
-      points = GenerateToricPointsM[numPts, dimCY, coefficients, monomials, sections, patchMasks, GLSMcharges, precision, verbose];
+      {points, numEqnsInPn} = GenerateToricPointsM[numPts, dimCY, coefficients, monomials, sections, nonCICoeffs, nonCIExps, patchMasks, GLSMcharges, precision, verbose, True];
+      If[Length[points] == 0,
+        Print["No points were generated."];
+        Return["No points were generated."]
+      ];
       Print["Writing points to ", pointsFile];
       If[!DirectoryQ[outDir], CreateDirectory[outDir]];
       res = ExternalEvaluate[session, "def write_points_from_mathematica(pts, pts_path): import pickle;import numpy as np;pickle.dump(pts, open(pts_path,'wb'))" -> {NumericArray[points,"ComplexReal32"], pointsFile}];
@@ -872,8 +879,13 @@ GeneratePointsToric[PathToToricInfo_, OptionsPattern[]] :=
       functionArgs = Keys[Options[GeneratePointsToric]];
       args = Join[GlobalOptions, Association[Table[functionArgs[[i]] -> OptionValue[functionArgs[[i]]],{i, Length[functionArgs]}]]];
       args["toric_file_path"] = PathToToricInfo;
-      args["num_pts"] = numPts;
+      (*A few roots can be dropped as unreliable; asking Python for more points than were written would make it
+        read the points file a second time and duplicate every point*)
+      args["num_pts"] = Min[numPts, Length[points]];
       args["logger_level"] = loggerLevel;
+      args["KahlerModuli"] = NumericArray[kahlerModuli, "Real32"];
+      args["selected_t"] = numEqnsInPn;
+      args["point_file_path"] = pointsFile;
        
       res = ExternalEvaluate[session, "mcy.generate_points_toric" -> args];
       If[FailureQ[res],
@@ -956,7 +968,7 @@ GeneratePointsMC[poly_, dimPs_, variables_List:{}, OptionsPattern[]] :=
 
 Options[GeneratePointsMCToric] = {"KahlerModuli" -> {}, "Points" -> 200000}; 
 GeneratePointsMCToric[PathToToricInfo_, OptionsPattern[]] := 
-  Module[{python, numPts, verbose, session, outDir, res, kahlerModuli, loggerLevel, args, i, dimPs, functionArgs},
+  Module[{python, numPts, verbose, session, outDir, res, kahlerModuli, loggerLevel, args, i, functionArgs},
     (
       python = GlobalOptions["Python"];
       numPts = OptionValue["Points"];
@@ -971,16 +983,16 @@ GeneratePointsMCToric[PathToToricInfo_, OptionsPattern[]] :=
       
       loggerLevel = GetLoggerLevel[GlobalOptions["Verbose"]];
       
-      (*Read in toric data to determine ambient space dimension*)
+      (*Read in toric data to determine the number of Kahler cone generators*)
       res = ExternalEvaluate[session, "import pickle;import numpy as np;pickle.load(open(\"" <> PathToToricInfo <> "\",'rb'))"];
       If[FailureQ[res],
         Print["An error occurred."];
         Print[res];
         Return[res]
       ];
-      dimPs = {Length[res[["exp_aK"]][[1]]]};
+      (*One Kahler modulus per Kahler cone generator*)
       If[kahlerModuli == {},
-        kahlerModuli = Table[1, {i, Length[dimPs]}]
+        kahlerModuli = Table[1, {i, Length[res[["exps_sections"]]]}]
       ];
       
       Print["Generating ", numPts, " points..."];
@@ -989,6 +1001,7 @@ GeneratePointsMCToric[PathToToricInfo_, OptionsPattern[]] :=
       args["toric_file_path"] = PathToToricInfo;
       args["num_pts"] = numPts;
       args["logger_level"] = loggerLevel;
+      args["KahlerModuli"] = NumericArray[kahlerModuli, "Real32"];
       
       res = ExternalEvaluate[session, "mcy.generate_points_mc_toric" -> args];
       If[FailureQ[res],
